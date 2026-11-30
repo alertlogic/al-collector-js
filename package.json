@@ -1,6 +1,6 @@
 {
   "name": "@alertlogic/al-collector-js",
-  "version": "3.0.35",
+  "version": "3.0.36",
   "license": "MIT",
   "description": "Alert Logic Collector Common Library",
   "repository": {
@@ -40,7 +40,7 @@
   },
   "author": "Alert Logic Inc.",
   "overrides": {
-    "glob": "^14.0.6",
+    "glob": "^15.0.0",
     "jshint": {
       "lodash": "^4.18.1",
       "minimatch": "^3.1.5",
