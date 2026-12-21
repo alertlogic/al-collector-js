@@ -1,0 +1,106 @@
+name: Publish to npm
+
+on:
+  push:
+    branches: [npm]
+  workflow_dispatch:
+
+concurrency:
+  group: publish-npm-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write  # Required to create and push release tags
+  id-token: write  # Required for npm Trusted Publishing (OIDC) and provenance
+
+jobs:
+  publish:
+    name: Publish package to npm
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+          # Do not set registry-url here: setup-node writes an _authToken placeholder
+          # to .npmrc that interferes with npm OIDC Trusted Publishing auto-detection.
+          # Do not enable package-manager caching in release builds.
+
+      - name: Check if version is already published
+        id: check
+        run: |
+          PKGNAME=$(node -p "require('./package.json').name")
+          PKGVERSION=$(node -p "require('./package.json').version")
+          echo "name=${PKGNAME}" >> "$GITHUB_OUTPUT"
+          echo "version=${PKGVERSION}" >> "$GITHUB_OUTPUT"
+
+          set +e
+          OUTPUT=$(npm view "${PKGNAME}@${PKGVERSION}" version 2>&1)
+          STATUS=$?
+          set -e
+
+          if [ "$STATUS" -eq 0 ] && [ -n "$OUTPUT" ]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "NOT PUBLISHING ${PKGNAME}@${PKGVERSION} (already published)"
+          elif echo "$OUTPUT" | grep -q "E404"; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "WILL PUBLISH ${PKGNAME}@${PKGVERSION}"
+          else
+            echo "Unexpected error checking npm registry:"
+            echo "$OUTPUT"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        if: steps.check.outputs.published == 'false'
+        run: npm ci
+
+      - name: Lint
+        if: steps.check.outputs.published == 'false'
+        run: npm run lint
+
+      - name: Run tests
+        if: steps.check.outputs.published == 'false'
+        run: npm test
+
+      - name: Publish to npm via Trusted Publishing (OIDC)
+        if: steps.check.outputs.published == 'false'
+        env:
+          PKGNAME: ${{ steps.check.outputs.name }}
+          PKGVERSION: ${{ steps.check.outputs.version }}
+        run: |
+          echo "PUBLISHING ${PKGNAME}@${PKGVERSION}"
+          npm --version
+
+          set +e
+          npm publish --access public
+          PUBLISH_STATUS=$?
+          set -e
+
+          if [ "$PUBLISH_STATUS" -ne 0 ]; then
+            if npm view "${PKGNAME}@${PKGVERSION}" version >/dev/null 2>&1; then
+              echo "${PKGNAME}@${PKGVERSION} was already published by a parallel job, continuing."
+            else
+              exit "$PUBLISH_STATUS"
+            fi
+          fi
+
+      - name: Create and push git tag
+        if: steps.check.outputs.published == 'false'
+        env:
+          PKGNAME: ${{ steps.check.outputs.name }}
+          PKGVERSION: ${{ steps.check.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --tags origin "refs/tags/${PKGVERSION}" | grep -q "${PKGVERSION}"; then
+            echo "Tag ${PKGVERSION} already exists on origin, skipping."
+          else
+            git tag -a "${PKGVERSION}" -m "${PKGNAME} release ${PKGVERSION}" HEAD
+            git push origin "refs/tags/${PKGVERSION}"
+          fi
